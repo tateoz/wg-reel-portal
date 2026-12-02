@@ -340,35 +340,67 @@
     Promise.all([options(), api("/api/jobs/" + id)]).then(function (r) {
       var opts = r[0], job = r[1];
       if (job.status !== "uploading") return go(routeForJob(job));
-      var lastHook = store("wg.hook") || "", lastCta = store("wg.cta") || "";
+      var MAX = 1500;
+      var draftKey = "wg.brief." + id;
+      var draft = {};
+      try { draft = JSON.parse(store(draftKey) || "{}") || {}; } catch (e) { draft = {}; }
+      function ideaChips(kind, items) {
+        return '<div class="chips idea-chips" role="group" aria-label="' + (kind === "hook" ? "Hook ideas" : "Call to action ideas") + '">' +
+          items.map(function (x, i) {
+            return '<button type="button" class="chip chip-idea" data-box="' + kind + '" data-i="' + i + '">' +
+              '<span aria-hidden="true">' + esc(x.emoji || (kind === "hook" ? "🎣" : "📣")) + "</span>" + esc(x.label) + "</button>";
+          }).join("") + "</div>";
+      }
       app.innerHTML =
-        '<h1>Pick the style</h1>' +
+        '<h1>Describe your reel</h1>' +
         '<p class="lead">📍 ' + esc(job.club_label) + " · " + job.clip_count + (job.clip_count === 1 ? " video" : " videos") + "</p>" +
-        '<div class="field"><label for="hook">🎣 How should it start?</label><select id="hook" class="select"><option value="">Pick one…</option>' +
-        opts.hooks.map(function (h) {
-          return '<option value="' + esc(h.id) + '"' + (h.id === lastHook ? " selected" : "") + ">" + esc((h.emoji ? h.emoji + " " : "") + h.label) + "</option>";
-        }).join("") + "</select></div>" +
-        '<div class="field"><label for="cta">📣 How should it end?</label><select id="cta" class="select"><option value="">Pick one…</option>' +
-        opts.ctas.map(function (c) {
-          return '<option value="' + esc(c.id) + '"' + (c.id === lastCta ? " selected" : "") + ">📣 " + esc(c.label) + "</option>";
-        }).join("") + "</select>" +
-        '<div class="notice" id="factnote" hidden><span aria-hidden="true">💡</span><span>Only use this if the offer is live.</span></div></div>' +
+        '<div class="field"><label for="hook">🎣 Describe your hook in detail</label>' +
+        '<p class="hint">The first 2 seconds. The reel will follow your words exactly. Tap an idea to start from it.</p>' +
+        ideaChips("hook", opts.hooks) +
+        '<textarea id="hook" class="brief-box" rows="6" maxlength="' + MAX + '" placeholder="' +
+        esc('e.g. Open on Brody mid-deadlift, then he looks at the camera. On screen: "WHY CANNING VALE TRAINS HERE". First line: "This is my second home."') +
+        '"></textarea><div class="count" id="hookcount">0 / ' + MAX + "</div></div>" +
+        '<div class="field"><label for="cta">📣 Describe your call to action in detail <span class="opt">(optional)</span></label>' +
+        '<p class="hint">How it ends. Leave it blank for "Book a tour today".</p>' +
+        ideaChips("cta", opts.ctas) +
+        '<textarea id="cta" class="brief-box" rows="5" maxlength="' + MAX + '" placeholder="' +
+        esc('e.g. End on the front desk with the team waving. On screen: "BOOK A TOUR TODAY". Brody says: "Come say hi."') +
+        '"></textarea><div class="count" id="ctacount">0 / ' + MAX + "</div>" +
+        '<div class="notice" id="factnote" hidden><span aria-hidden="true">💡</span><span>Only mention an offer or price if it\'s live. The reel won\'t show one it can\'t check: Tate gets a note instead.</span></div></div>' +
         '<button class="btn btn-primary btn-go" id="go" disabled>GO</button>' +
         '<p class="hint" id="gohint" aria-live="polite"></p>' +
         '<a class="btn" href="#/" style="margin-top:20px">← Add more videos</a>';
       var hook = document.getElementById("hook"), cta = document.getElementById("cta"), btn = document.getElementById("go");
+      hook.value = draft.hook || ""; cta.value = draft.cta || "";
+      var FACT = /\$|%|\b(free|price[sd]?|offers?|discounts?|deals?|promos?|specials?|sav(e|ing|ings)|joining fee|trial|pass(es)?|half|cheap(er|est)?)\b/i;
       function sync() {
-        var c = opts.ctas.filter(function (x) { return x.id === cta.value; })[0];
-        document.getElementById("factnote").hidden = !(c && c.needs_fact);
-        btn.disabled = !(hook.value && cta.value);
-        document.getElementById("gohint").textContent = btn.disabled ? "👆 Pick both, then press GO." : "";
+        var h = hook.value.trim(), c = cta.value.trim();
+        document.getElementById("hookcount").textContent = hook.value.length + " / " + MAX;
+        document.getElementById("ctacount").textContent = cta.value.length + " / " + MAX;
+        document.getElementById("factnote").hidden = !(FACT.test(h) || FACT.test(c));
+        btn.disabled = !h;
+        document.getElementById("gohint").textContent = btn.disabled ? "👆 Describe your hook, then press GO." : "";
+        store(draftKey, JSON.stringify({ hook: hook.value, cta: cta.value }));
       }
-      hook.onchange = cta.onchange = sync;
+      app.querySelectorAll(".chip-idea").forEach(function (b) {
+        b.onclick = function () {
+          var kind = b.getAttribute("data-box"), i = Number(b.getAttribute("data-i"));
+          var box = kind === "hook" ? hook : cta;
+          var add = kind === "hook" ? (opts.hooks[i].brief || opts.hooks[i].label) : opts.ctas[i].text;
+          var cur = box.value.replace(/\s+$/, "");
+          box.value = (cur ? cur + "\n" : "") + add;
+          box.focus();
+          try { box.setSelectionRange(box.value.length, box.value.length); } catch (e) { /* older browsers */ }
+          sync();
+        };
+      });
+      hook.oninput = cta.oninput = sync;
       sync();
       btn.onclick = function () {
+        if (!hook.value.trim()) return sync();
         btn.disabled = true; btn.textContent = "…";
-        store("wg.hook", hook.value); store("wg.cta", cta.value);
-        api("/api/jobs/" + id + "/go", { method: "POST", body: { hook: hook.value, cta: cta.value } }).then(function () {
+        api("/api/jobs/" + id + "/go", { method: "POST", body: { hook_text: hook.value, cta_text: cta.value } }).then(function () {
+          store(draftKey, null);
           store("wg.draftJob", null);
           up = { jobId: null, items: [], restored: 0, busy: false };
           go("#/working/" + id);
